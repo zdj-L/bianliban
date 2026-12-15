@@ -9,8 +9,9 @@ declare global {
   }
 }
 
-const CHROME_X = 52;
-const CHROME_Y = 88;
+/* t80: no title bar / paper padding — window size ~= image size */
+const CHROME_X = 0;
+const CHROME_Y = 0;
 const MIN_IMAGE = 120;
 const ZOOM_STEP = 1.12;
 
@@ -157,8 +158,8 @@ function fitSize(
     imgH *= shrink;
   }
   return {
-    width: Math.max(220, Math.round(imgW + CHROME_X)),
-    height: Math.max(160, Math.round(imgH + CHROME_Y)),
+    width: Math.max(MIN_IMAGE, Math.round(imgW + CHROME_X)),
+    height: Math.max(MIN_IMAGE, Math.round(imgH + CHROME_Y)),
   };
 }
 

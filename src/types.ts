@@ -46,3 +46,10 @@ export interface CaptureMonitorInfo {
   height: number;
   scale: number;
 }
+
+export interface GrabbedImage {
+  pngBase64: string;
+  width: number;
+  height: number;
+}
+

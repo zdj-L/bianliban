@@ -40,12 +40,12 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 `npm test` 跑窗口摆放、截图选区和卡片预览。`cargo test` 跑数据库、命名、路径、图片，以及不依赖显示器的截图像素拼接。
 
-窗口没有系统标题栏，始终置顶。拖标题栏或看板空白处可以移动，展开后拖边缘可以改变大小。点「收起」会变成桌面上的「便利」胶囊按钮，再点一下展开。两个状态都会记住位置。要退出程序，在收起后的胶囊上右键点「退出」，或用 Alt+F4，或在任务栏里关掉。
+窗口没有系统标题栏，始终置顶。拖标题栏或看板空白处可以移动，展开后拖边缘可以改变大小。点「收起」会变成桌面上的「便利」胶囊按钮，再点一下展开。两个状态都会记住位置。主窗口（看板或贴边胶囊）不会出现在 Windows 任务栏里。通知区（任务栏右下角）会显示便利板托盘图标：左键显示或隐藏窗口，右键可「显示便利板」或「退出」。关掉主窗口或用 Alt+F4 只会把窗口藏到托盘，程序继续运行；关掉钉出的图片窗口也不会退出。要真正退出，在收起后的胶囊上右键点「退出」，或用托盘右键菜单的「退出」。
 
 
 ## 版本与发布
 
-当前版本是 **1.0.0**，这是第 1 版。源码仓库：[zdj-L/bianliban](https://github.com/zdj-L/bianliban)。
+当前版本是 **1.1.0**，这是第 2 版。源码仓库：[zdj-L/bianliban](https://github.com/zdj-L/bianliban)。
 
 安装包发布在 [GitHub Releases](https://github.com/zdj-L/bianliban/releases)。请下载对应版本的 Windows 安装包（NSIS `.exe` 或 MSI）。
 
@@ -62,8 +62,22 @@ npm run tauri build
 
 ## 数据放在哪
 
-- Windows：`%APPDATA%\com.bianliban.desktop\`
-- Linux：`~/.local/share/com.bianliban.desktop\`（按这个固定路径，不看 `XDG_DATA_HOME`）
+默认把卡片库和窗口状态放在**程序根目录下的 `data` 文件夹**（也就是 `便利板.exe` 所在目录里的 `data\`），不再默认写入 `%APPDATA%`。
+
+安装时：
+
+- NSIS 安装包（`.exe`）会显示安装目录页，也可以选择只给当前用户安装（默认，目录可写）或为所有用户安装。
+- MSI 安装包同样可以选择安装目录。为所有用户装到 `C:\Program Files` 时，普通用户可能写不进安装目录。
+- 选好的安装目录就是程序根目录；数据默认在该目录的 `data\` 下。
+
+如果安装目录不可写（例如装到了 `C:\Program Files`），程序启动时会明确改用可写位置，并在数据目录写下 `位置说明.txt` 记录原因，而不会悄悄写失败：
+
+- 若还在旧版位置 `%APPDATA%\com.bianliban.desktop\` 里已有卡片库，就继续用那份库，避免丢卡。
+- 否则改用 `%LOCALAPPDATA%\com.bianliban.desktop\`。
+
+从旧版升级、并且新的程序根目录 `data\` 可写且还没有自己的库时，会把旧的 `cards.db` 和 `images\` 复制过去（源文件保留作为备份）。也可用环境变量 `BIANLIBAN_DATA_DIR` 指定数据目录。开发模式下数据会落在 `src-tauri/target/debug/data\`，该目录和 `*.db` 都已加入 `.gitignore`，不会进仓库。
+
+Linux 同样优先使用程序根目录下的 `data\`；不可写时退回 `~/.local/share/com.bianliban.desktop\`（按这个固定路径，不看 `XDG_DATA_HOME`）。
 
 目录里有：
 

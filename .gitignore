@@ -39,6 +39,12 @@ lerna-debug.log*
 *.db
 cards.db
 bianlitie-live/
+# App data next to the exe / repo root (dev or portable install)
+/data/
+src-tauri/data/
+*.db-wal
+*.db-shm
+
 
 # Editor / OS
 .vscode/*

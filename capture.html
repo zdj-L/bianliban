@@ -8,7 +8,9 @@
         margin: 0;
         width: 100%;
         height: 100%;
-        background: rgba(20, 16, 12, 0.35);
+        /* Must stay transparent. Dimming belongs only on #shade / #rect box-shadow;
+           otherwise the selection "hole" stays gray too. */
+        background: transparent;
         overflow: hidden;
         cursor: crosshair;
         user-select: none;
@@ -22,8 +24,15 @@
       #rect {
         position: absolute;
         border: 2px solid #f4ecdf;
+        /* Outside stays dim; interior is a true hole over the desktop. */
         box-shadow: 0 0 0 100vmax rgba(20, 16, 12, 0.35);
         background: transparent;
+        overflow: hidden;
+      }
+      body.annotate #rect {
+        border-color: #f4ecdf;
+        background: #000;
+        cursor: default;
       }
       #hint {
         position: absolute;
@@ -41,6 +50,7 @@
         align-items: center;
         pointer-events: auto;
       }
+      body.annotate #hint { display: none; }
       #cancel {
         border: none;
         background: transparent;
@@ -50,12 +60,253 @@
         padding: 0;
         text-decoration: underline;
       }
+      /* 定位容器：本身透明，上下是两个分开的白色圆角条。 */
+      #toolbar {
+        position: absolute;
+        z-index: 30;
+        display: none;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 0;
+        background: transparent;
+        border: none;
+        box-shadow: none;
+        cursor: default;
+        pointer-events: auto;
+        overflow: visible;
+      }
+      body.annotate #toolbar { display: flex; }
+      #toolbar .bar {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 6px 8px;
+        border-radius: 12px;
+        background: #fff;
+        border: 1px solid #e3e5e8;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+      }
+      #toolbar .tool-bar { z-index: 2; }
+      #toolbar .style-bar { z-index: 1; gap: 8px; padding: 7px 10px; }
+      #toolbar .tool,
+      #toolbar .action {
+        position: relative;
+        width: 34px;
+        height: 34px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: #5f6368;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        padding: 0;
+        overflow: visible;
+      }
+      #toolbar .tool:hover,
+      #toolbar .action:hover { background: #f3f4f6; }
+      #toolbar .tool.active {
+        color: #1b8f3b;
+        border-color: transparent;
+        background: #eaf6ee;
+      }
+      #toolbar .tool.active .caret { border-top-color: #1b8f3b; }
+      #toolbar .tool svg,
+      #toolbar .action svg { width: 20px; height: 20px; display: block; }
+      #toolbar .tool-wrap { position: relative; display: inline-flex; }
+      #toolbar .tool.has-menu { width: 44px; padding-right: 8px; }
+      #toolbar .caret {
+        position: absolute;
+        right: 4px;
+        bottom: 6px;
+        width: 0;
+        height: 0;
+        border-left: 3.5px solid transparent;
+        border-right: 3.5px solid transparent;
+        border-top: 4.5px solid #9aa0a6;
+        pointer-events: auto;
+      }
+      /* 下拉菜单：挂在上排条里，向下展开，盖在下排条之上，不被裁切。 */
+      #toolbar .menu {
+        display: none;
+        position: absolute;
+        top: calc(100% + 10px);
+        left: 0;
+        min-width: 96px;
+        padding: 4px;
+        border-radius: 10px;
+        background: #fff;
+        border: 1px solid #e3e5e8;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+        z-index: 60;
+      }
+      #toolbar .menu.open { display: block; }
+      #toolbar .menu button {
+        display: flex;
+        width: 100%;
+        align-items: center;
+        gap: 8px;
+        border: none;
+        background: transparent;
+        color: #3c4043;
+        font: 13px/1.2 inherit;
+        padding: 8px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      #toolbar .menu button:hover { background: #f3f4f6; }
+      #toolbar .menu button.active { color: #1b8f3b; }
+      #toolbar .sep {
+        width: 1px;
+        height: 22px;
+        background: #e0e0e0;
+        margin: 0 4px;
+      }
+      #toolbar .width-dot {
+        width: 26px;
+        height: 26px;
+        border: 1px solid transparent;
+        border-radius: 50%;
+        background: transparent;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        padding: 0;
+      }
+      #toolbar .width-dot span {
+        display: block;
+        border-radius: 50%;
+        background: #9aa0a6;
+      }
+      #toolbar .width-dot[data-width="thin"] span { width: 6px; height: 6px; }
+      #toolbar .width-dot[data-width="medium"] span { width: 10px; height: 10px; }
+      #toolbar .width-dot[data-width="thick"] span { width: 14px; height: 14px; }
+      #toolbar .width-dot.active {
+        border-color: #1b8f3b;
+        background: #fff;
+      }
+      #toolbar .width-dot.active span { background: #1b8f3b; }
+      #toolbar .swatch {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        border: 2px solid transparent;
+        padding: 0;
+        cursor: pointer;
+        box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+      }
+      #toolbar .swatch.active {
+        border-color: #1b8f3b;
+        outline: 2px solid #fff;
+        outline-offset: -4px;
+      }
+      #toolbar .swatch[data-color="#ffffff"] {
+        box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+      }
+      #toolbar .action.ok { color: #1b8f3b; }
+      #toolbar .action.no { color: #f04438; }
+      #toolbar .action:disabled { opacity: 0.35; cursor: default; }
+      #toolbar .style-wrap {
+        display: none;
+      }
+      body.annotate #toolbar.show-style .style-wrap { display: flex; }
+      /* 小三角：从下排条顶部向上指，指向当前工具。 */
+      #toolbar .style-wrap::before {
+        content: "";
+        position: absolute;
+        top: -7px;
+        left: 24px;
+        width: 12px;
+        height: 12px;
+        background: #fff;
+        border-left: 1px solid #e3e5e8;
+        border-top: 1px solid #e3e5e8;
+        transform: translateX(-50%) rotate(45deg);
+      }
+      #busy {
+        display: none;
+        position: absolute;
+        inset: 0;
+        z-index: 50;
+        align-items: center;
+        justify-content: center;
+        background: rgba(20, 16, 12, 0.25);
+        color: #f4ecdf;
+        font-size: 14px;
+        pointer-events: all;
+        cursor: wait;
+      }
+      body.busy #busy { display: flex; }
+      body.busy { cursor: wait; }
     </style>
   </head>
   <body>
     <div id="shade"></div>
     <div id="rect" hidden></div>
     <p id="hint">拖出一块区域<button id="cancel" type="button">取消</button><span>Esc</span></p>
+    <div id="toolbar" aria-label="标注工具">
+      <div class="bar tool-bar" id="tool-row">
+        <div class="tool-wrap">
+        <button type="button" class="tool has-menu active" data-tool="rect" data-group="shape" title="矩形">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="6" width="14" height="12" rx="1.5"/></svg>
+          <span class="caret"></span>
+        </button>
+        <div class="menu" data-menu="shape">
+            <button type="button" data-pick="rect" class="active">矩形</button>
+            <button type="button" data-pick="ellipse">椭圆</button>
+        </div>
+        </div>
+        <div class="tool-wrap">
+        <button type="button" class="tool has-menu" data-tool="arrow" data-group="line" title="箭头">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 L19 5"/><path d="M11 5 H19 V13"/></svg>
+          <span class="caret"></span>
+        </button>
+        <div class="menu" data-menu="line">
+            <button type="button" data-pick="arrow" class="active">箭头</button>
+            <button type="button" data-pick="line">直线</button>
+        </div>
+        </div>
+        <button type="button" class="tool" data-tool="pen" title="画笔">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20 l1.2-4.2 L15.8 5.2 a1.6 1.6 0 0 1 2.3 2.3 L7.7 17.9 Z"/></svg>
+        </button>
+        <button type="button" class="tool" data-tool="text" title="文字">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 6 h14"/><path d="M12 6 v13"/><path d="M9 19 h6"/></svg>
+        </button>
+        <button type="button" class="tool" data-tool="mosaic" title="马赛克">
+          <svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="6" height="6" rx="0.5"/><rect x="14" y="4" width="6" height="6" rx="0.5" opacity=".55"/><rect x="4" y="14" width="6" height="6" rx="0.5" opacity=".55"/><rect x="14" y="14" width="6" height="6" rx="0.5"/></svg>
+        </button>
+        <button type="button" class="action" id="btn-undo" title="撤销">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8 H5 V5"/><path d="M5 8 a7 7 0 1 1 2 8"/></svg>
+        </button>
+        <button type="button" class="action" id="btn-redo" title="重做">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 8 H19 V5"/><path d="M19 8 a7 7 0 1 0 -2 8"/></svg>
+        </button>
+        <button type="button" class="action no" id="btn-discard" title="取消">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 7 L17 17"/><path d="M17 7 L7 17"/></svg>
+        </button>
+        <button type="button" class="action ok" id="btn-confirm" title="完成">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 L10 17.5 L19 7"/></svg>
+        </button>
+      </div>
+      <div class="bar style-bar style-wrap" id="style-row">
+          <button type="button" class="width-dot" data-width="thin" title="细"><span></span></button>
+          <button type="button" class="width-dot active" data-width="medium" title="中"><span></span></button>
+          <button type="button" class="width-dot" data-width="thick" title="粗"><span></span></button>
+          <span class="sep"></span>
+          <button type="button" class="swatch" data-color="#1e88e5" style="background:#1e88e5" title="蓝"></button>
+          <button type="button" class="swatch" data-color="#43a047" style="background:#43a047" title="绿"></button>
+          <button type="button" class="swatch" data-color="#fdd835" style="background:#fdd835" title="黄"></button>
+          <button type="button" class="swatch" data-color="#424242" style="background:#424242" title="深灰"></button>
+          <button type="button" class="swatch" data-color="#ffffff" style="background:#ffffff" title="白"></button>
+          <button type="button" class="swatch active" data-color="#e53935" style="background:#e53935" title="红"></button>
+      </div>
+    </div>
+    <div id="busy">正在截取…</div>
     <script type="module" src="/src/capture.ts"></script>
   </body>
 </html>

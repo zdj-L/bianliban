@@ -29,6 +29,29 @@ html, body {
   user-select: none;
 }
 
+#shell {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  background: transparent;
+  position: relative;
+}
+
+#stage {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: auto;
+  transform-origin: 0 0;
+  position: relative;
+}
+
+#shell.is-morphing #stage,
+#shell.is-morphing #app {
+  will-change: transform;
+}
+
 button, input, textarea { font: inherit; color: inherit; }
 
 button {
@@ -45,7 +68,8 @@ button {
 }
 
 #app[data-collapsed="true"] {
-  padding: 10px;
+  /* 悬浮球窗口 = 球直径，不再留半胶囊阴影垫。 */
+  padding: 0;
 }
 
 #surface {
@@ -500,36 +524,45 @@ button {
 }
 
 #chip-wrap {
+  width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  justify-content: stretch;
+  gap: 0;
+  margin: 0;
+  padding: 0;
 }
 
 #chip {
-  height: 44px;
-  min-height: 44px;
-  flex: none;
-  padding: 0 16px 0 8px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  padding: 0;
+  margin: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  background: var(--paper);
+  justify-content: center;
+  gap: 0;
+  /* t68: 紫色星球悬浮球。按钮本身透明，星球图铺满，无奶油底、无边框。 */
+  background: transparent url("./assets/orb-ball-200.png") center / 100% 100% no-repeat;
   color: var(--ink);
-  border: 1px solid rgba(42, 36, 31, 0.10);
-  border-radius: 999px;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: 0.06em;
+  border: none;
+  border-radius: 0;
   box-shadow: none;
+  cursor: pointer;
+  overflow: visible;
 }
 
-/* 贴边标签：窗口整体在工作区内，靠屏幕的一边收成平边，内侧保持半胶囊。 */
-#app[data-collapsed="true"][data-dock="right"] { padding: 10px 0 10px 8px; }
-#app[data-collapsed="true"][data-dock="left"] { padding: 10px 8px 10px 0; }
-#app[data-collapsed="true"][data-dock="top"] { padding: 0 10px 8px; }
-#app[data-collapsed="true"][data-dock="bottom"] { padding: 8px 10px 0; }
+/* 贴边仍是正圆：不再削平边、改半胶囊。只靠窗口位置吸附。 */
+#app[data-collapsed="true"][data-dock="right"],
+#app[data-collapsed="true"][data-dock="left"],
+#app[data-collapsed="true"][data-dock="top"],
+#app[data-collapsed="true"][data-dock="bottom"] {
+  padding: 0;
+}
 
 #app[data-dock="right"] #chip,
 #app[data-dock="left"] #chip,
@@ -538,53 +571,26 @@ button {
   height: 100%;
   min-height: 0;
   flex: 1;
-}
-
-#app[data-dock="right"] #chip {
-  border-radius: 999px 0 0 999px;
-  border-right: none;
-  padding: 0 10px 0 6px;
-}
-
-#app[data-dock="left"] #chip {
-  border-radius: 0 999px 999px 0;
-  border-left: none;
-  padding: 0 6px 0 10px;
-}
-
-#app[data-dock="top"] #chip {
-  border-radius: 0 0 999px 999px;
-  border-top: none;
-  padding: 0 14px 0 8px;
-}
-
-#app[data-dock="bottom"] #chip {
-  border-radius: 999px 999px 0 0;
-  border-bottom: none;
-  padding: 0 14px 0 8px;
-}
-
-#app[data-dock] .chip-icon {
-  width: 28px;
-  height: 28px;
-}
-
-#app[data-dock] .chip-label {
-  font-size: 14px;
+  border-radius: 0;
+  border: none;
+  padding: 0;
 }
 
 .chip-icon {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   background: var(--chip-icon);
   display: flex;
   align-items: center;
   justify-content: center;
   flex: none;
+  pointer-events: none;
 }
 
-.chip-label { white-space: nowrap; }
+.chip-label {
+  display: none;
+}
 
 #chip-menu {
   background: var(--paper);
@@ -685,4 +691,105 @@ button:focus-visible,
 #name-input:focus-visible {
   outline: 2px solid #c9853a;
   outline-offset: 1px;
+}
+#shell.is-chip-pinned #stage {
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+#shell.is-collapsing #handles {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#shell.is-collapsing #surface,
+#shell.is-collapsing .add-card,
+#shell.is-collapsing #chip-wrap {
+  will-change: opacity;
+}
+
+#chip-wrap.is-collapse-preview {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  margin: 0;
+  padding: 0;
+}
+
+#chip-wrap.is-collapse-preview #chip {
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  border-radius: 50%;
+}
+
+/* t68 紫色星球：收起态与展开/收起过程中的球预览共用 #chip，所以样式一致。 */
+.chip-icon {
+  display: none !important;
+}
+#chip:focus-visible {
+  outline: none;
+}
+
+/* t80: pin window shows only the image — no paper card / title bar frame */
+body.pin-page #app {
+  padding: 0;
+}
+body.pin-page #surface {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+body.pin-page #pin-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 5;
+  height: auto;
+  width: auto;
+  padding: 4px;
+  gap: 0;
+  background: transparent;
+  cursor: default;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+body.pin-page #surface:hover #pin-bar,
+body.pin-page #pin-bar:focus-within {
+  opacity: 1;
+}
+body.pin-page #pin-bar h1,
+body.pin-page #pin-bar .grip {
+  display: none;
+}
+body.pin-page #pin-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  background: rgba(42, 36, 31, 0.55);
+  color: #f4ecdf;
+  font-size: 18px;
+  line-height: 28px;
+  text-align: center;
+}
+body.pin-page #pin-close:hover {
+  background: rgba(42, 36, 31, 0.78);
+}
+body.pin-page #pin-stage {
+  padding: 0;
+  align-items: stretch;
+  justify-content: stretch;
+}
+body.pin-page #pin-stage img {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+  border-radius: 0;
+  background: transparent;
+  display: block;
 }

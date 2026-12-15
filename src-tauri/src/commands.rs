@@ -76,6 +76,15 @@ pub struct ImageDto {
     pub png_base64: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrabDto {
+    pub png_base64: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+
 #[tauri::command]
 pub fn get_state(state: State<'_, AppState>) -> Result<BoardState, String> {
     let image_dir = state.image_dir.clone();
@@ -211,6 +220,72 @@ pub fn set_outer_geometry(
         Ok(())
     }
 }
+
+
+
+/// 缩窗前把最终胶囊矩形钉到独立分层盖窗上，挡住 WebView 空帧。
+#[tauri::command]
+pub fn show_collapse_cover(
+    window: tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::collapse_cover::show_cover(&window, x, y, width, height)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, x, y, width, height);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn hide_collapse_cover() {
+    #[cfg(windows)]
+    {
+        crate::collapse_cover::hide_cover();
+    }
+}
+
+pub fn precreate_collapse_cover() {
+    #[cfg(windows)]
+    {
+        crate::collapse_cover::precreate();
+    }
+}
+
+/// 设置主窗口可点击区域（物理屏幕坐标：x/y/宽/高）。参数都为空时恢复整窗可点。
+/// 展开动画期间窗口大于可见面板，透明区域把点击交给下层窗口。
+#[tauri::command]
+pub fn set_hit_region(
+    window: tauri::WebviewWindow,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: Option<i32>,
+    height: Option<i32>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let rect = match (x, y, width, height) {
+            (Some(left), Some(top), Some(w), Some(h)) if w > 0 && h > 0 => {
+                Some((left, top, left + w, top + h))
+            }
+            _ => None,
+        };
+        set_hit_region_win(&window, rect)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, x, y, width, height);
+        Ok(())
+    }
+}
+
+
 
 #[tauri::command]
 pub fn import_image_paths(
@@ -537,6 +612,52 @@ pub fn capture_region(
     store_image(&state, &image, "截图")
 }
 
+/// 抓一块屏幕，不入库。抓完把截图层重新显示出来，留给前端标注。
+#[tauri::command]
+pub fn grab_region(
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> Result<GrabDto, String> {
+    let app_hide = app.clone();
+    run_on_ui_thread(&app, move || {
+        hide_for_shot(&app_hide);
+        Ok(())
+    })?;
+    wait_until_hidden_for_shot(&app);
+    let image = capture::capture_rect(x, y, width, height)?;
+    let png_base64 = images::rgba_to_png_base64(&image)?;
+    let width = image.width();
+    let height = image.height();
+    let app_show = app.clone();
+    run_on_ui_thread(&app, move || {
+        reshow_capture_overlays(&app_show);
+        Ok(())
+    })?;
+    Ok(GrabDto {
+        png_base64,
+        width,
+        height,
+    })
+}
+
+#[tauri::command]
+pub fn save_captured_png(
+    state: State<'_, AppState>,
+    png_base64: String,
+) -> Result<Vec<CardDto>, String> {
+    let image = images::png_base64_to_rgba(&png_base64)?;
+    store_image(&state, &image, "截图")
+}
+
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    crate::request_exit(&app);
+}
+
 #[tauri::command]
 pub fn pin_card(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     let card = {
@@ -715,13 +836,67 @@ fn present_overlay(
     }
 }
 
-fn restore_main(app: &AppHandle) {
+pub(crate) fn restore_main(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
         let _ = main.set_always_on_top(true);
         let _ = main.set_focus();
         force_show_window(&main, true);
+        apply_main_tool_window(&main);
+    }
+}
+
+pub(crate) fn hide_main_window(window: &tauri::WebviewWindow) {
+    force_hide_window(window);
+}
+
+pub(crate) fn toggle_main(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        if window_is_visible(&main) {
+            hide_main_window(&main);
+        } else {
+            restore_main(app);
+        }
+    }
+}
+
+/// 主窗口离开任务栏：Tauri skip_taskbar（ITaskbarList::DeleteTab）之外，
+/// 再设 WS_EX_TOOLWINDOW 并去掉 WS_EX_APPWINDOW，避免只是最小化。
+pub(crate) fn apply_main_tool_window(window: &tauri::WebviewWindow) {
+    let _ = window.set_skip_taskbar(true);
+    #[cfg(windows)]
+    apply_tool_window_exstyle(window);
+}
+
+#[cfg(windows)]
+fn apply_tool_window_exstyle(window: &tauri::WebviewWindow) {
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let handle = hwnd.0 as *mut std::ffi::c_void;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_APPWINDOW: isize = 0x0004_0000;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    unsafe {
+        let ex = GetWindowLongPtrW(handle, GWL_EXSTYLE);
+        let new_ex = (ex & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+        if new_ex != ex {
+            SetWindowLongPtrW(handle, GWL_EXSTYLE, new_ex);
+            SetWindowPos(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
     }
 }
 
@@ -737,6 +912,116 @@ fn force_show_window(window: &tauri::WebviewWindow, activate: bool) {
 }
 
 #[cfg(windows)]
+
+#[cfg(windows)]
+fn set_hit_region_win(
+    window: &tauri::WebviewWindow,
+    rect: Option<(i32, i32, i32, i32)>,
+) -> Result<(), String> {
+    {
+        let mut guard = HIT_RECT.lock().map_err(|e| e.to_string())?;
+        *guard = rect;
+    }
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    let handle = hwnd.0 as *mut std::ffi::c_void;
+    subclass_window_tree(handle);
+    Ok(())
+}
+
+#[cfg(windows)]
+static HIT_RECT: std::sync::Mutex<Option<(i32, i32, i32, i32)>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+static OLD_PROCS: std::sync::Mutex<Option<std::collections::HashMap<isize, isize>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+fn subclass_window_tree(root: *mut std::ffi::c_void) {
+    subclass_hwnd(root);
+    const GW_CHILD: u32 = 5;
+    const GW_HWNDNEXT: u32 = 2;
+    unsafe {
+        let mut child = GetWindow(root, GW_CHILD);
+        while !child.is_null() {
+            subclass_hwnd(child);
+            let mut grand = GetWindow(child, GW_CHILD);
+            while !grand.is_null() {
+                subclass_hwnd(grand);
+                grand = GetWindow(grand, GW_HWNDNEXT);
+            }
+            child = GetWindow(child, GW_HWNDNEXT);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn subclass_hwnd(hwnd: *mut std::ffi::c_void) {
+    if hwnd.is_null() {
+        return;
+    }
+    let key = hwnd as isize;
+    if let Ok(guard) = OLD_PROCS.lock() {
+        if guard.as_ref().is_some_and(|map| map.contains_key(&key)) {
+            return;
+        }
+    }
+    const GWLP_WNDPROC: i32 = -4;
+    let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, hit_wnd_proc as isize) };
+    if prev == 0 {
+        return;
+    }
+    if let Ok(mut guard) = OLD_PROCS.lock() {
+        if guard.is_none() {
+            *guard = Some(std::collections::HashMap::new());
+        }
+        if let Some(map) = guard.as_mut() {
+            map.insert(key, prev);
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn hit_wnd_proc(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    const WM_NCHITTEST: u32 = 0x0084;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const HTTRANSPARENT: isize = -1;
+    if msg == WM_NCHITTEST {
+        if let Ok(guard) = HIT_RECT.lock() {
+            if let Some((left, top, right, bottom)) = *guard {
+                let screen_x = (lparam & 0xffff) as i16 as i32;
+                let screen_y = ((lparam >> 16) & 0xffff) as i16 as i32;
+                if screen_x < left || screen_y < top || screen_x >= right || screen_y >= bottom {
+                    return HTTRANSPARENT;
+                }
+            }
+        }
+    }
+    let key = hwnd as isize;
+    let prev = OLD_PROCS
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|map| map.get(&key).copied()))
+        .unwrap_or(0);
+    if msg == WM_NCDESTROY {
+        if let Ok(mut guard) = OLD_PROCS.lock() {
+            if let Some(map) = guard.as_mut() {
+                map.remove(&key);
+            }
+        }
+    }
+    if prev != 0 {
+        unsafe { CallWindowProcW(prev as *mut std::ffi::c_void, hwnd, msg, wparam, lparam) }
+    } else {
+        0
+    }
+}
+
+
 fn set_outer_geometry_win(
     window: &tauri::WebviewWindow,
     x: i32,
@@ -806,6 +1091,17 @@ unsafe extern "system" {
         cy: i32,
         flags: u32,
     ) -> i32;
+    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, new_proc: isize) -> isize;
+    fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
+    fn CallWindowProcW(
+        prev: *mut std::ffi::c_void,
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+    fn GetWindow(hwnd: *mut std::ffi::c_void, cmd: u32) -> *mut std::ffi::c_void;
+
     fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
 }
 
@@ -838,6 +1134,10 @@ fn clear_overlay_chrome(app: &AppHandle) {
       }
       const hint = document.getElementById("hint");
       if (hint) hint.style.display = "none";
+      const toolbar = document.getElementById("toolbar");
+      if (toolbar) toolbar.style.display = "none";
+      const busy = document.getElementById("busy");
+      if (busy) busy.style.display = "none";
     "#;
     for (label, window) in app.webview_windows() {
         if label.starts_with("capture-") {
@@ -960,6 +1260,25 @@ fn hide_capture_windows(app: &AppHandle) {
         }
     }
 }
+
+fn reshow_capture_overlays(app: &AppHandle) {
+    // 不要 reload：标注页还在等 grab_region 的返回值。
+    const RESTORE: &str = r#"
+      document.body.style.opacity = "1";
+      document.documentElement.style.background = "transparent";
+      document.body.style.background = "transparent";
+    "#;
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("capture-") {
+            let _ = window.eval(RESTORE);
+            let _ = window.set_ignore_cursor_events(false);
+            let _ = window.set_always_on_top(true);
+            let _ = window.show();
+            force_show_window(&window, false);
+        }
+    }
+}
+
 
 fn close_transient_capture_windows(app: &AppHandle) {
     let labels = app

@@ -8,22 +8,43 @@ import {
   MIN_HEIGHT,
   MIN_WIDTH,
   clampToWorkArea,
+  chipScreenFromWindow,
+  collapseEndCommit,
   collapseTarget,
+  cssMorph,
   expandPlacement,
-  motionFrames,
+  morphHitScreenRect,
+  morphHwndOps,
   placeChip,
   layoutFromSaved,
   resolveLayout,
+  sameWindowGeometry,
+  windowHoldsChip,
+  windowOriginForChip,
   type ChipPlacement,
+  type MorphVisual,
   type ScreenInfo,
   type WindowGeometry,
   type WindowLayout,
 } from "./geometry";
+import {
+  afterElementBoxChange,
+  applyMorphFrame,
+  clearMorphTransform,
+  clearShellClip,
+  endCollapsePreview,
+  fillPinnedChip,
+  nextFrame,
+  pinBoardClip,
+  playCssMorph,
+  prepareCollapsePreview,
+  prepareExpandOverlay,
+} from "./morph";
 import type { SavedWindow } from "./types";
 import { chipMenuOpen, setChipDock, setChipMenu, setCollapsed } from "./view";
 
-/** 胶囊下方展开「退出」菜单时的窗口高度，含阴影边距。 */
-const CHIP_MENU_HEIGHT = 112;
+/** 悬浮球下方展开「退出」菜单时的窗口高度。 */
+const CHIP_MENU_HEIGHT = 96;
 
 let layout: WindowLayout = {
   board: { x: 80, y: 80, width: MIN_WIDTH, height: MIN_HEIGHT },
@@ -32,10 +53,14 @@ let layout: WindowLayout = {
 };
 let applying = false;
 let menuLift = 0;
-/** 展开前的胶囊原位。靠边展开让位后，收起要回到这里，而不是平移后的看板左上角。 */
+/** 展开时的胶囊屏幕坐标。收起回到这里；看板被拖走时随胶囊在窗口内的锚点一起更新。 */
 let homeChip: { x: number; y: number } | null = null;
-/** 本次展开落定后的看板原点。用户若再拖动看板，则把新的左上角当作原位。 */
+/** 本次展开落定后的看板原点，仅用于察觉用户是否拖动了展开的窗口。 */
 let expandAnchor: { x: number; y: number } | null = null;
+/** 胶囊相对当前看板窗口的 CSS 偏移和尺寸。拖动看板时用它更新 homeChip，而不是把左上角当成胶囊。 */
+let chipAnchor: { x: number; y: number; width: number; height: number } | null = null;
+/** 收起后窗口仍为看板大小时，胶囊在窗口内的 CSS 偏移和尺寸。冷启动的紧凑胶囊窗口则为 null。 */
+let chipPin: { x: number; y: number; width: number; height: number } | null = null;
 
 export function isCollapsed(): boolean {
   return layout.collapsed;
@@ -49,8 +74,7 @@ export async function placeWindow(saved: SavedWindow | null): Promise<void> {
 
 export async function collapseWindow(): Promise<void> {
   if (layout.collapsed) return;
-  const current = await readGeometry();
-  if (current) layout.board = current;
+  // Do not await an extra readGeometry here — applyCollapse fetches once in parallel.
   await applyLayout("collapse");
 }
 
@@ -58,9 +82,11 @@ export async function expandWindow(): Promise<void> {
   if (!layout.collapsed) return;
   await closeChipMenu();
   const current = await readGeometry();
-  if (current) layout.chip = { x: current.x, y: current.y };
+  const scale = (await getCurrentWindow().scaleFactor()) || 1;
+  const chipPos = chipScreenPosition(current, scale);
+  layout.chip = { x: chipPos.x, y: chipPos.y };
   const screens = await loadScreens();
-  const chip = layout.chip ?? { x: current?.x ?? layout.board.x, y: current?.y ?? layout.board.y };
+  const chip = layout.chip;
   homeChip = { x: chip.x, y: chip.y };
   layout.board = expandPlacement(layout.board, chip, screens);
   layout.chip = chip;
@@ -74,8 +100,11 @@ export async function settleCollapsedChip(): Promise<void> {
   const current = await readGeometry();
   if (!current) return;
   const screens = await loadScreens();
-  const placed = placeChip(current, screens, true);
-  await applyChipFrame(placed);
+  const scale = (await getCurrentWindow().scaleFactor()) || 1;
+  const origin = chipScreenPosition(current, scale);
+  const sized = chipPin ?? { x: origin.x, y: origin.y, width: current.width, height: current.height };
+  const placed = placeChip({ x: origin.x, y: origin.y, width: sized.width, height: sized.height }, screens, true);
+  await applyCollapsedChip(placed, current, scale);
   layout.chip = { x: placed.x, y: placed.y };
   homeChip = { x: placed.x, y: placed.y };
   await persistGeometry();
@@ -87,8 +116,9 @@ export async function openChipMenu(): Promise<void> {
   const current = await readGeometry();
   const screens = await loadScreens();
   const scale = (await win.scaleFactor()) || 1;
-  const origin = current ?? { x: layout.chip?.x ?? 0, y: layout.chip?.y ?? 0, width: CHIP_WIDTH, height: CHIP_HEIGHT };
-  const docked = placeChip(origin, screens, false);
+  const origin = chipScreenPosition(current, scale);
+  const sized = chipPin ?? { width: current?.width ?? CHIP_WIDTH, height: current?.height ?? CHIP_HEIGHT, x: origin.x, y: origin.y };
+  const docked = placeChip({ x: origin.x, y: origin.y, width: sized.width, height: sized.height }, screens, false);
   const menuWidth = docked.width;
   const screen = screens.find((item) => pointOn(item, origin.x, origin.y)) ?? screens.find((item) => item.primary) ?? screens[0];
   let y = origin.y;
@@ -109,9 +139,19 @@ export async function openChipMenu(): Promise<void> {
   applying = true;
   try {
     setChipMenu(true);
-    const scale = (await win.scaleFactor()) || 1;
-    await win.setMinSize(new LogicalSize(menuWidth, CHIP_HEIGHT));
-    await setOuterGeometry({ x: origin.x, y }, menuWidth, CHIP_MENU_HEIGHT, scale);
+    if (chipPin && current && windowHoldsChip(current, docked)) {
+      const pin = {
+        x: chipPin.x,
+        y: chipPin.y - menuLift / scale,
+        width: menuWidth,
+        height: CHIP_MENU_HEIGHT,
+      };
+      fillPinnedChip(pin);
+      await syncHitScreen({ x: origin.x, y, width: menuWidth, height: CHIP_MENU_HEIGHT }, scale);
+    } else {
+      await win.setMinSize(new LogicalSize(menuWidth, CHIP_HEIGHT));
+      await setOuterGeometry({ x: origin.x, y }, menuWidth, CHIP_MENU_HEIGHT, scale);
+    }
   } finally {
     applying = false;
   }
@@ -124,18 +164,30 @@ export async function closeChipMenu(): Promise<void> {
   }
   const win = getCurrentWindow();
   const current = await readGeometry();
-  const x = current?.x ?? layout.chip?.x ?? 0;
-  const y = (current?.y ?? layout.chip?.y ?? 0) + menuLift;
+  const scale = (await win.scaleFactor()) || 1;
+  const origin = chipScreenPosition(current, scale);
+  const x = origin.x;
+  const y = origin.y + menuLift;
   menuLift = 0;
   applying = true;
   try {
     setChipMenu(false);
-    const docked = placeChip({ x, y }, await loadScreens(), false);
-    const scale = (await win.scaleFactor()) || 1;
-    await win.setMinSize(new LogicalSize(docked.width, docked.height));
-    await setOuterGeometry(docked, docked.width, docked.height, scale);
-    setChipDock(docked.dock);
-    layout.chip = { x: docked.x, y: docked.y };
+    const docked = placeChip({ x, y, width: chipPin?.width, height: chipPin?.height }, await loadScreens(), false);
+    if (chipPin && current && windowHoldsChip(current, docked)) {
+      chipPin = { x: chipPin.x, y: chipPin.y, width: docked.width, height: docked.height };
+      fillPinnedChip(chipPin);
+      setChipDock(docked.dock);
+      layout.chip = { x: docked.x, y: docked.y };
+      await syncHitScreen(docked, scale);
+    } else {
+      await win.setMinSize(new LogicalSize(docked.width, docked.height));
+      await setOuterGeometry(docked, docked.width, docked.height, scale);
+      setChipDock(docked.dock);
+      layout.chip = { x: docked.x, y: docked.y };
+      chipPin = null;
+      clearMorphTransform();
+      await clearHitRegion();
+    }
   } finally {
     applying = false;
   }
@@ -203,32 +255,50 @@ async function applyLayout(motion?: "expand" | "collapse"): Promise<void> {
 async function applyExpand(): Promise<void> {
   const win = getCurrentWindow();
   const current = await readGeometry();
-  const from: WindowGeometry = current ?? {
-    x: layout.chip?.x ?? layout.board.x,
-    y: layout.chip?.y ?? layout.board.y,
-    width: CHIP_WIDTH,
-    height: CHIP_HEIGHT,
-  };
+  const screens = await loadScreens();
+  const scale = (await win.scaleFactor()) || 1;
+  const chipPos = chipScreenPosition(current, scale);
+  const startChip = placeChip(
+    { x: chipPos.x, y: chipPos.y, width: chipPin?.width ?? current?.width ?? CHIP_WIDTH, height: chipPin?.height ?? current?.height ?? CHIP_HEIGHT },
+    screens,
+    false,
+  );
   const target = { x: layout.board.x, y: layout.board.y, width: layout.board.width, height: layout.board.height };
-  const home = { x: layout.chip?.x ?? from.x, y: layout.chip?.y ?? from.y };
+  const home = { x: startChip.x, y: startChip.y };
+  const visual = cssMorph(target, startChip, scale);
   applying = true;
   try {
-    await win.setAlwaysOnTop(true);
-    await win.setMinSize(new LogicalSize(Math.min(from.width, CHIP_WIDTH), Math.min(from.height, CHIP_HEIGHT)));
+    void win.setAlwaysOnTop(true);
     setChipDock(null);
+    // Ball overlay on #shell first so HWND grow does not flash an empty board window.
+    prepareExpandOverlay(visual);
+    applyMorphFrame(visual, 0, startChip.dock);
     setCollapsed(false);
+    // setCollapsed hides chip-wrap; remount overlay immediately.
+    prepareExpandOverlay(visual);
     layout.collapsed = false;
+    chipPin = null;
+    const hwndOps = morphHwndOps("expand", target, startChip, current, scale);
+    if (hwndOps.length > 0) {
+      await win.setMinSize(new LogicalSize(1, 1));
+      await setOuterGeometry(target, target.width, target.height, scale);
+    }
+    void syncHitRegion(visual, 0, scale);
     try {
-      await win.setResizable(true);
+      void win.setResizable(true);
     } catch {
       /* ignore */
     }
-    await animateGeometry(win, from, target);
+    // No per-frame hit-region IPC: it queued behind expand and delayed the next collapse ~600ms.
+    await playCssMorph(visual, "expand", undefined, startChip.dock);
     if (layout.board.width >= MIN_WIDTH && layout.board.height >= MIN_HEIGHT) {
       await win.setMinSize(new LogicalSize(MIN_WIDTH, MIN_HEIGHT));
     }
+    clearMorphTransform();
+    await clearHitRegion();
     layout.chip = home;
     homeChip = home;
+    chipAnchor = { x: visual.x, y: visual.y, width: startChip.width, height: startChip.height };
     expandAnchor = { x: target.x, y: target.y };
   } finally {
     applying = false;
@@ -238,28 +308,97 @@ async function applyExpand(): Promise<void> {
 
 async function applyCollapse(): Promise<void> {
   const win = getCurrentWindow();
-  const current = await readGeometry();
-  const screens = await loadScreens();
+  // One parallel IPC round-trip only. Serial readGeometry+loadScreens+scaleFactor
+  // previously stacked to ~600ms of fully-open board after 「收起」.
+  const [current, screens, scaleRaw] = await Promise.all([
+    readGeometry(),
+    loadScreens(),
+    win.scaleFactor(),
+  ]);
+  const scale = scaleRaw || 1;
+  if (current) layout.board = current;
   const from: WindowGeometry = current ?? layout.board;
-  const home = homeChip ?? layout.chip ?? { x: from.x, y: from.y };
-  const target = collapseTarget(from, home, screens);
+  const homeFromAnchor =
+    chipAnchor != null
+      ? chipScreenFromWindow(from, chipAnchor, scale)
+      : homeChip ?? layout.chip ?? { x: from.x, y: from.y };
+  const home = { x: homeFromAnchor.x, y: homeFromAnchor.y };
+  const target = collapseTarget(
+    from,
+    chipAnchor
+      ? { x: home.x, y: home.y, width: chipAnchor.width, height: chipAnchor.height }
+      : home,
+    screens,
+  );
+  const visual = cssMorph(from, target, scale);
   applying = true;
   try {
-    await win.setAlwaysOnTop(true);
+    void win.setAlwaysOnTop(true);
     try {
-      await win.setResizable(false);
+      void win.setResizable(false);
     } catch {
       /* ignore */
     }
-    await win.setMinSize(new LogicalSize(Math.min(from.width, target.width), Math.min(from.height, target.height)));
-    await animateGeometry(win, from, target);
+    applyMorphFrame(visual, 1, target.dock);
+    setChipDock(target.dock);
+    prepareCollapsePreview(visual);
+    void syncHitRegion(visual, 1, scale);
+    await playCssMorph(visual, "collapse", undefined, target.dock);
+    // End frame is already the ball. Pin 1:1, show native cover BEFORE mode switch / HWND shrink
+    // so there is never a frame with neither board nor ball.
+    pinBoardClip(visual, target.dock);
+    const commit = collapseEndCommit(from, target, scale);
+    fillPinnedChip(commit.pinInBoard);
+    try {
+      await invoke("show_collapse_cover", {
+        x: commit.hwndPhysical.x,
+        y: commit.hwndPhysical.y,
+        width: commit.hwndPhysical.width,
+        height: commit.hwndPhysical.height,
+      });
+    } catch {
+      /* cover optional */
+    }
     setCollapsed(true);
     setChipDock(target.dock);
+    // Keep pinned ball DOM until HWND is ball-sized; clearing overlay styles earlier
+    // reintroduced blank frames under a late cover.
     layout.collapsed = true;
     layout.chip = { x: target.x, y: target.y };
     homeChip = { x: target.x, y: target.y };
     expandAnchor = null;
-    await applyChipFrame(target);
+    chipAnchor = null;
+    chipPin = commit.pinInBoard;
+    void syncHitRegion(visual, 0, scale);
+    clearShellClip();
+    const shell = document.getElementById("shell");
+    const resized = shell
+      ? afterElementBoxChange(shell).then((changed) => {
+          if (changed) fillPinnedChip(commit.pinAfterHwnd);
+        })
+      : Promise.resolve();
+    try {
+      await win.setMinSize(new LogicalSize(1, 1));
+    } catch {
+      /* ignore */
+    }
+    await setOuterPhysical(commit.hwndPhysical);
+    fillPinnedChip(commit.pinAfterHwnd);
+    chipPin = null;
+    endCollapsePreview();
+    await nextFrame();
+    try {
+      await invoke("hide_collapse_cover");
+    } catch {
+      /* ignore */
+    }
+    try {
+      await win.setMinSize(new LogicalSize(target.width, target.height));
+    } catch {
+      /* ignore */
+    }
+    void resized;
+    await clearHitRegion();
   } finally {
     applying = false;
   }
@@ -281,6 +420,55 @@ async function applyChipFrame(placed: ChipPlacement): Promise<void> {
   if (already) return;
   await win.setMinSize(new LogicalSize(placed.width, placed.height));
   await setOuterGeometry(placed, placed.width, placed.height, scale);
+  chipPin = null;
+  clearMorphTransform();
+  await clearHitRegion();
+}
+
+function chipScreenPosition(window: WindowGeometry | null, scale: number): { x: number; y: number } {
+  if (window && chipPin) {
+    return chipScreenFromWindow(window, chipPin, scale);
+  }
+  if (window) return { x: window.x, y: window.y };
+  return layout.chip ?? { x: layout.board.x, y: layout.board.y };
+}
+
+/** 收起后的大窗口里摆放胶囊：只平移窗口、不改尺寸；紧凑窗口才一次设到胶囊大小。 */
+async function applyCollapsedChip(placed: ChipPlacement, current: WindowGeometry, scale: number): Promise<void> {
+  if (chipPin && windowHoldsChip(current, { width: chipPin.width, height: chipPin.height })) {
+    const origin = windowOriginForChip(placed, chipPin, scale);
+    chipPin = { x: chipPin.x, y: chipPin.y, width: placed.width, height: placed.height };
+    fillPinnedChip(chipPin);
+    setChipDock(placed.dock);
+    setCollapsed(true);
+    const moved = !sameWindowGeometry(
+      current,
+      { x: origin.x, y: origin.y, width: current.width, height: current.height },
+      scale,
+    );
+    if (moved) {
+      await setOuterGeometry(origin, current.width, current.height, scale);
+    }
+    await syncHitScreen(placed, scale);
+    return;
+  }
+  await applyChipFrame(placed);
+}
+
+async function syncHitScreen(
+  chip: { x: number; y: number; width: number; height: number },
+  scale: number,
+): Promise<void> {
+  try {
+    await invoke("set_hit_region", {
+      x: Math.round(chip.x),
+      y: Math.round(chip.y),
+      width: Math.max(1, Math.round(chip.width * scale)),
+      height: Math.max(1, Math.round(chip.height * scale)),
+    });
+  } catch {
+    /* ignore */
+  }
 }
 
 /** 一次设定外框位置和尺寸，避免先缩后移让窗口左右晃。 */
@@ -290,7 +478,7 @@ async function setOuterGeometry(
   height: number,
   scale: number,
 ): Promise<void> {
-  await invoke("set_outer_geometry", {
+  await setOuterPhysical({
     x: Math.round(origin.x),
     y: Math.round(origin.y),
     width: Math.max(1, Math.round(width * scale)),
@@ -298,30 +486,35 @@ async function setOuterGeometry(
   });
 }
 
-async function setOuterPhysical(frame: { x: number; y: number; width: number; height: number }): Promise<void> {
+/** 直接把已经是屏幕物理像素的框交给 SetWindowPos，不再乘一次 scale。 */
+async function setOuterPhysical(rect: { x: number; y: number; width: number; height: number }): Promise<void> {
   await invoke("set_outer_geometry", {
-    x: Math.round(frame.x),
-    y: Math.round(frame.y),
-    width: Math.max(1, Math.round(frame.width)),
-    height: Math.max(1, Math.round(frame.height)),
+    x: Math.round(rect.x),
+    y: Math.round(rect.y),
+    width: Math.max(1, Math.round(rect.width)),
+    height: Math.max(1, Math.round(rect.height)),
   });
 }
 
-async function animateGeometry(
-  win: ReturnType<typeof getCurrentWindow>,
-  from: WindowGeometry,
-  to: WindowGeometry,
-): Promise<void> {
-  const scale = (await win.scaleFactor()) || 1;
-  const frames = motionFrames(from, to, scale, 10);
-  const minW = Math.max(1, Math.min(from.width, to.width));
-  const minH = Math.max(1, Math.min(from.height, to.height));
-  await win.setMinSize(new LogicalSize(minW, minH));
-  for (const frame of frames) {
-    await setOuterPhysical(frame);
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => resolve());
+async function syncHitRegion(visual: MorphVisual, t: number, scale: number): Promise<void> {
+  const rect = morphHitScreenRect(visual, t, scale);
+  try {
+    await invoke("set_hit_region", {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
     });
+  } catch {
+    /* 测试环境或旧二进制可能没有这条命令 */
+  }
+}
+
+async function clearHitRegion(): Promise<void> {
+  try {
+    await invoke("set_hit_region", { x: null, y: null, width: null, height: null });
+  } catch {
+    /* ignore */
   }
 }
 
@@ -336,40 +529,52 @@ async function persistGeometry(opts?: { skipSnap?: boolean }): Promise<void> {
   const geometry = await readGeometry();
   if (!geometry) return;
   if (layout.collapsed) {
+    const scale = (await win.scaleFactor()) || 1;
+    const screen = chipScreenPosition(geometry, scale);
     if (chipMenuOpen() || menuLift !== 0) {
-      layout.chip = { x: geometry.x, y: geometry.y + menuLift };
+      layout.chip = { x: screen.x, y: screen.y + menuLift };
     } else if (opts?.skipSnap) {
-      layout.chip = { x: geometry.x, y: geometry.y };
-      homeChip = { x: geometry.x, y: geometry.y };
+      layout.chip = { x: screen.x, y: screen.y };
+      homeChip = { x: screen.x, y: screen.y };
     } else {
       const screens = await loadScreens();
-      const placed = placeChip(geometry, screens, true);
+      const sized = chipPin ?? { width: geometry.width, height: geometry.height, x: screen.x, y: screen.y };
+      const placed = placeChip({ x: screen.x, y: screen.y, width: sized.width, height: sized.height }, screens, true);
       const same =
-        Math.abs(placed.x - geometry.x) <= 2 &&
-        Math.abs(placed.y - geometry.y) <= 2 &&
-        Math.abs(placed.width - geometry.width) <= 1 &&
-        Math.abs(placed.height - geometry.height) <= 1;
+        Math.abs(placed.x - screen.x) <= 2 &&
+        Math.abs(placed.y - screen.y) <= 2 &&
+        Math.abs(placed.width - sized.width) <= 1 &&
+        Math.abs(placed.height - sized.height) <= 1;
       if (!same) {
         applying = true;
         try {
-          await applyChipFrame(placed);
+          await applyCollapsedChip(placed, geometry, scale);
         } finally {
           applying = false;
         }
       } else {
         setChipDock(placed.dock);
+        if (chipPin) {
+          fillPinnedChip({ ...chipPin, width: placed.width, height: placed.height });
+          await syncHitScreen(placed, scale);
+        }
       }
       layout.chip = { x: placed.x, y: placed.y };
       homeChip = { x: placed.x, y: placed.y };
     }
   } else {
     layout.board = geometry;
-    if (
+    if (chipAnchor) {
+      const scale = (await win.scaleFactor()) || 1;
+      const screen = chipScreenFromWindow(geometry, chipAnchor, scale);
+      layout.chip = { x: screen.x, y: screen.y };
+      homeChip = { x: screen.x, y: screen.y };
+      if (expandAnchor) expandAnchor = { x: geometry.x, y: geometry.y };
+    } else if (
       expandAnchor &&
       (Math.abs(geometry.x - expandAnchor.x) > 2 || Math.abs(geometry.y - expandAnchor.y) > 2)
     ) {
-      layout.chip = { x: geometry.x, y: geometry.y };
-      homeChip = { x: geometry.x, y: geometry.y };
+      // 没有锚点时也不要把看板左上角当成胶囊。
       expandAnchor = { x: geometry.x, y: geometry.y };
     }
   }

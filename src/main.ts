@@ -14,6 +14,7 @@ import {
   nextName,
   pasteImage,
   pinCard,
+  quitApp,
   renameCard,
   updateTextCard,
 } from "./api";
@@ -115,7 +116,7 @@ function wire(win: ReturnType<typeof getCurrentWindow>): void {
     void collapseBoard();
   });
   document.querySelector("#quit")?.addEventListener("click", () => {
-    void win.close();
+    void quitApp();
   });
   wireChip(win);
   document.getElementById("grid")?.addEventListener("click", (event) => {

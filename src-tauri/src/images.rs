@@ -205,6 +205,41 @@ fn remove_named(dir: &Path, name: &str) {
     }
 }
 
+pub fn rgba_to_png_base64(image: &RgbaImage) -> Result<String, String> {
+    let mut buf = Vec::new();
+    {
+        let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+        use image::ImageEncoder;
+        encoder
+            .write_image(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|err| format!("无法编码截图：{err}"))?;
+    }
+    Ok(base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        &buf,
+    ))
+}
+
+pub fn png_base64_to_rgba(data: &str) -> Result<RgbaImage, String> {
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data.trim())
+        .map_err(|err| format!("图片数据无效：{err}"))?;
+    if let Some(reason) = size_error(bytes.len() as u64) {
+        return Err(reason.into());
+    }
+    let decoded = image::load_from_memory(&bytes).map_err(|err| format!("无法解码图片：{err}"))?;
+    let rgba = decoded.to_rgba8();
+    if let Some(reason) = dimension_error(rgba.width(), rgba.height()) {
+        return Err(reason.into());
+    }
+    Ok(rgba)
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

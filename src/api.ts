@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { WindowLayout } from "./geometry";
-import type { BoardState, Card, CaptureMonitorInfo, ImagePayload, ImportOutcome, PasteOutcome } from "./types";
+import type { BoardState, Card, CaptureMonitorInfo, GrabbedImage, ImagePayload, ImportOutcome, PasteOutcome } from "./types";
 
 export function loadBoard(): Promise<BoardState> {
   return invoke<BoardState>("get_state");
@@ -74,10 +74,24 @@ export function captureRegion(rect: { x: number; y: number; width: number; heigh
   return invoke<Card[]>("capture_region", rect);
 }
 
+/** 只抓屏，不入库。返回 PNG base64，供标注页使用。 */
+export function grabRegion(rect: { x: number; y: number; width: number; height: number }): Promise<GrabbedImage> {
+  return invoke<GrabbedImage>("grab_region", rect);
+}
+
+/** 把标注后的 PNG（纯 base64）存成「截图」卡片。 */
+export function saveCapturedPng(pngBase64: string): Promise<Card[]> {
+  return invoke<Card[]>("save_captured_png", { pngBase64 });
+}
+
 export function endCapture(): Promise<void> {
   return invoke("end_capture");
 }
 
 export function pinCard(id: string): Promise<void> {
   return invoke("pin_card", { id });
+}
+
+export function quitApp(): Promise<void> {
+  return invoke("quit_app");
 }
